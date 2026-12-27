@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#111827" />
+  <title>Голосовий блокнот (пробний)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --danger: #ef4444;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; padding-bottom: 90px; }
+    h1 { font-size: 20px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    select, input, textarea, button {
+      border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text);
+      padding: 10px 12px; font-size: 15px;
+    }
+    select, input { flex: 1; min-width: 140px; }
+    textarea { width: 100%; min-height: 110px; resize: vertical; margin-bottom: 10px; }
+    button { cursor: pointer; font-weight: 600; }
+    .btn-primary { background: var(--accent); color: #052e16; border: none; }
+    .btn-rec { background: #dc2626; color: #fff; border: none; flex: 1; }
+    .btn-rec.recording { animation: pulse 1s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .55; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+    .note { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+    .note-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .badge { padding: 2px 8px; border-radius: 999px; background: #334155; color: #e2e8f0; font-weight: 600; }
+    .note-title { font-weight: 700; margin-bottom: 4px; }
+    .note-text { white-space: pre-wrap; line-height: 1.45; }
+    .small { font-size: 13px; color: var(--muted); }
+    .hidden { display: none; }
+    .mail-status { font-size: 12px; margin-top: 6px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>Голосовий блокнот</span>
+    <button id="toggleSettings" type="button">Налаштування</button>
+  </h1>
+
+  <div id="settingsBox" class="card hidden">
+    <div class="small" style="margin-bottom:8px;">Дані зберігаються лише у твоєму браузері.</div>
+    <div class="row">
+      <input id="geminiKey" type="password" placeholder="Gemini API Key (для якісного голосу)" />
+    </div>
+    <div class="row">
+      <input id="mailWebhook" type="url" placeholder="URL Google Apps Script (автопошта)" />
+    </div>
+    <div class="row">
+      <input id="userEmail" type="email" placeholder="Твоя пошта (для теми/мітки)" />
+    </div>
+    <label class="small" style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+      <input id="autoMail" type="checkbox" style="flex:0;min-width:auto;" />
+      Автоматично відправляти на пошту після збереження
+    </label>
+    <button id="saveSettings" class="btn-primary" type="button">Зберегти налаштування</button>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <select id="sectionSelect">
+        <option value="Робота">Робота</option>
+        <option value="Купити додому">Купити додому</option>
+        <option value="Заміри / Будівництво">Заміри / Будівництво</option>
+        <option value="Різне">Різне</option>
+      </select>
+      <input id="dateInput" type="date" />
+    </div>
+    <div class="row">
+      <input id="titleInput" type="text" placeholder="Заголовок (необов'язково, можна авто)" />
+    </div>
+    <div class="row">
+      <button id="recBtn" class="btn-rec" type="button">🎙 Записати голос</button>
+      <button id="sendMailBtn" type="button">✉️ На пошту</button>
+    </div>
+    <div id="statusText" class="small" style="margin-bottom:8px;">Готово до запису.</div>
+    <textarea id="noteText" placeholder="Текст з'явиться тут після розпізнавання або можна дописати вручну..."></textarea>
+    <button id="saveNoteBtn" class="btn-primary" style="width:100%;" type="button">Зберегти нотатку</button>
+  </div>
+
+  <div class="row">
+    <select id="filterSection">
+      <option value="ALL">Усі розділи</option>
+      <option value="Робота">Робота</option>
+      <option value="Купити додому">Купити додому</option>
+      <option value="Заміри / Будівництво">Заміри / Будівництво</option>
+      <option value="Різне">Різне</option>
+    </select>
+    <input id="filterDate" type="date" />
+    <button id="clearFilter" type="button">Скинути</button>
+  </div>
+
+  <div id="notesList"></div>
+
+  <script>
+    const STORAGE_NOTES = 'vn_notes_v1';
+    const STORAGE_CFG = 'vn_cfg_v1';
+
+    const $ = id => document.getElementById(id);
+    const todayISO = () => new Date().toISOString().slice(0, 10);
+
+    let notes = JSON.parse(localStorage.getItem(STORAGE_NOTES) || '[]');
+    let cfg = JSON.parse(localStorage.getItem(STORAGE_CFG) || '{"autoMail":true}');
+
+    $('dateInput').value = todayISO();
+    $('geminiKey').value = cfg.geminiKey || '';
+    $('mailWebhook').value = cfg.mailWebhook || '';
+    $('userEmail').value = cfg.userEmail || '';
+    $('autoMail').checked = Boolean(cfg.autoMail);
+
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isRecording = false;
+    let lastAudioBase64 = null;
+    let lastAudioMime = 'audio/webm';
+
+    function saveCfg() {
+      cfg = {
+        geminiKey: $('geminiKey').value.trim(),
+        mailWebhook: $('mailWebhook').value.trim(),
+        userEmail: $('userEmail').value.trim(),
+        autoMail: $('autoMail').checked
+      };
+      localStorage.setItem(STORAGE_CFG, JSON.stringify(cfg));
+    }
+
+    function saveNotes() {
+      localStorage.setItem(STORAGE_NOTES, JSON.stringify(notes));
+    }
+
+    function renderNotes() {
+      const sec = $('filterSection').value;
+      const dt = $('filterDate').value;
+      const filtered = notes.filter(n => (sec === 'ALL' || n.section === sec) && (!dt || n.date === dt));
+
+      if (!filtered.length) {
+        $('notesList').innerHTML = '<div class="small">Записів за обраним фільтром ще немає.</div>';
+        return;
+      }
+
+      $('notesList').innerHTML = filtered.map(n => `
+        <div class="note">
+          <div class="note-meta">
+            <span><span class="badge">${escapeHtml(n.section)}</span> · ${escapeHtml(n.date)}</span>
+            <span>
+              <button onclick="sendSingleMail('${n.id}')" style="padding:4px 8px;font-size:12px;">✉️</button>
+              <button onclick="deleteNote('${n.id}')" style="padding:4px 8px;font-size:12px;">🗑</button>
+            </span>
+          </div>
+          <div class="note-title">${escapeHtml(n.title || 'Без заголовка')}</div>
+          <div class="note-text">${escapeHtml(n.text)}</div>
+          <div class="mail-status">${n.mailSent ? '✅ Відправлено на пошту' : '⏳ Ще не відправлялось на пошту'}</div>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
+    window.deleteNote = function(id) {
+      notes = notes.filter(n => n.id !== id);
+      saveNotes();
+      renderNotes();
+    };
+
+    async function transcribeWithGemini(base64Audio, mimeType) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: 'Розпізнай українську мову з цього аудіо максимально точно, розстав розділові знаки й абзаци. Поверни лише чистий текст без вступів.' },
+                { inlineData: { mimeType, data: base64Audio } }
+              ]
+            }]
+          })
+        }
+      );
+      if (!res.ok) throw new Error('Помилка Gemini API: ' + res.status);
+      const data = await res.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+    }
+
+    async function postToMailWebhook(note) {
+      if (!cfg.mailWebhook) return false;
+      const res = await fetch(cfg.mailWebhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: cfg.userEmail || '',
+          date: note.date,
+          section: note.section,
+          title: note.title,
+          text: note.text,
+          createdAt: note.createdAt
+        })
+      });
+      return res.ok;
+    }
+
+    window.sendSingleMail = async function(id) {
+      const note = notes.find(n => n.id === id);
+      if (!note) return;
+      if (!cfg.mailWebhook) {
+        alert('Спочатку вкажи URL Google Apps Script у Налаштуваннях.');
+        return;
+      }
+      $('statusText').textContent = 'Відправляю на пошту...';
+      try {
+        const ok = await postToMailWebhook(note);
+        note.mailSent = ok;
+        saveNotes();
+        renderNotes();
+        $('statusText').textContent = ok ? 'Надіслано на пошту.' : 'Не вдалося надіслати.';
+      } catch (e) {
+        $('statusText').textContent = 'Помилка відправки: ' + e.message;
+      }
+    };
+
+    $('toggleSettings').onclick = () => $('settingsBox').classList.toggle('hidden');
+    $('saveSettings').onclick = () => { saveCfg(); $('settingsBox').classList.add('hidden'); $('statusText').textContent = 'Налаштування збережено.'; };
+
+    $('recBtn').onclick = async () => {
+      if (!isRecording) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioChunks = [];
+          mediaRecorder = new MediaRecorder(stream);
+          lastAudioMime = mediaRecorder.mimeType || 'audio/webm';
+          mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+          mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach(t => t.stop());
+            const blob = new Blob(audioChunks, { type: lastAudioMime });
+            const reader = new FileReader();
+            reader.onloadend = async () => {
+              lastAudioBase64 = String(reader.result).split(',')[1] || null;
+              if (cfg.geminiKey && lastAudioBase64) {
+                $('statusText').textContent = 'Розпізнаю через Gemini...';
+                try {
+                  const text = await transcribeWithGemini(lastAudioBase64, lastAudioMime);
+                  $('noteText').value = ($('noteText').value ? $('noteText').value + '\n' : '') + text;
+                  $('statusText').textContent = 'Готово! Перевір текст і натисни «Зберегти нотатку».';
+                } catch (e) {
+                  $('statusText').textContent = e.message;
+                }
+              } else {
+                $('statusText').textContent = 'Аудіо записано. Додай Gemini API Key у Налаштуваннях для авторозпізнавання або введи текст вручну.';
+              }
+            };
+            reader.readAsDataURL(blob);
+          };
+          mediaRecorder.start();
+          isRecording = true;
+          $('recBtn').textContent = '⏹ Зупинити запис';
+          $('recBtn').classList.add('recording');
+          $('statusText').textContent = 'Запис іде...';
+        } catch (e) {
+          $('statusText').textContent = 'Немає доступу до мікрофона: ' + e.message;
+        }
+      } else {
+        mediaRecorder.stop();
+        isRecording = false;
+        $('recBtn').textContent = '🎙 Записати голос';
+        $('recBtn').classList.remove('recording');
+      }
+    };
+
+    $('saveNoteBtn').onclick = async () => {
+      const text = $('noteText').value.trim();
+      if (!text) return;
+      const section = $('sectionSelect').value;
+      const date = $('dateInput').value || todayISO();
+      const title = $('titleInput').value.trim() || `${section} (${date})`;
+
+      const note = {
+        id: String(Date.now()),
+        date,
+        section,
+        title,
+        text,
+        createdAt: new Date().toISOString(),
+        mailSent: false
+      };
+
+      if (cfg.autoMail && cfg.mailWebhook) {
+        $('statusText').textContent = 'Зберігаю та відправляю на пошту...';
+        try { note.mailSent = await postToMailWebhook(note); } catch (_) {}
+      }
+
+      notes.unshift(note);
+      saveNotes();
+      renderNotes();
+      $('noteText').value = '';
+      $('titleInput').value = '';
+      $('statusText').textContent = note.mailSent ? 'Збережено й відправлено на пошту.' : 'Збережено локально.';
+    };
+
+    $('sendMailBtn').onclick = async () => {
+      const text = $('noteText').value.trim();
+      if (!text) { alert('Спочатку запиши або введи текст.'); return; }
+      if (!cfg.mailWebhook) { alert('Вкажи URL Google Apps Script у Налаштуваннях.'); return; }
+      const tempNote = {
+        date: $('dateInput').value || todayISO(),
+        section: $('sectionSelect').value,
+        title: $('titleInput').value.trim() || 'Чернетка',
+        text,
+        createdAt: new Date().toISOString()
+      };
+      const ok = await postToMailWebhook(tempNote);
+      $('statusText').textContent = ok ? 'Чернетку відправлено на пошту.' : 'Помилка відправки.';
+    };
+
+    $('filterSection').onchange = renderNotes;
+    $('filterDate').onchange = renderNotes;
+    $('clearFilter').onclick = () => { $('filterSection').value = 'ALL'; $('filterDate').value = ''; renderNotes(); };
+
+    renderNotes();
+  </script>
+</body>
+</html>
